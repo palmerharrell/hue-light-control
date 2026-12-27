@@ -527,6 +527,12 @@
   // which would otherwise replace the chosen color on its next step.
   async function setColorBulbsColor(hex, pct) {
     stopColorCycle()
+    const run = colorCycleRun
+    // Stopping only cancels the timer. Let requests already sent finish first,
+    // or one could reach the bridge after ours and leave a random color.
+    await colorCycleInFlight
+    // The cycle was started again while waiting — the newer action wins.
+    if (run !== colorCycleRun) return
     await Promise.all(colorLights.map((light) => setLightColorAndBrightness(light.id, hex, pct)))
   }
 
@@ -549,6 +555,9 @@
   // Bumped on every start/stop so a step still awaiting the bridge after a
   // pause (or a pause + play) can tell it's stale and bail out.
   let colorCycleRun = 0
+  // Settles once every cycle request sent so far has (steps can overlap on a
+  // slow bridge). Never rejects, since setLightColor doesn't.
+  let colorCycleInFlight = Promise.resolve()
 
   // wakeAll is only set for the first step after pressing play, which turns
   // every color bulb on like Randomize does. Later steps skip bulbs that are
@@ -562,9 +571,11 @@
     colorCycleTimer = setTimeout(() => colorCycleStep(run), stepMs)
     const targets = wakeAll ? colorLights : colorLights.filter((light) => light.on)
     const palette = colorCycle.palette
-    const results = await Promise.all(
+    const requests = Promise.all(
       targets.map((light) => setLightColor(light.id, randomVividColor(palette), stepMs))
     )
+    colorCycleInFlight = Promise.all([colorCycleInFlight, requests]).then(() => {})
+    const results = await requests
     // Individual failures already show on their light and the loop carries on;
     // only give up when nothing worked (bridge down, every color bulb off or gone).
     if (run === colorCycleRun && !results.some(Boolean)) stopColorCycle()

@@ -29,14 +29,26 @@
       : 100
   )
 
-  // The bulbs' color when they're all on and match, otherwise white. Not the
-  // last picked color: re-picking the value already shown fires no change
-  // event, so that color couldn't be put back after a randomize.
+  // The bulbs' color when they're all on and match, otherwise near-white.
+  // Picking the value already shown fires no change event, so this can't be
+  // the last picked color (it couldn't be put back after a randomize) or
+  // exactly #ffffff (white couldn't be picked).
   let sharedColor = $derived(
     colorLights.every((light) => light.on && light.color && light.color === colorLights[0].color)
       ? colorLights[0].color
-      : '#ffffff'
+      : '#fffffe'
   )
+
+  // The color being chosen while the picker is open, so a cycle step or light
+  // refresh changing sharedColor can't overwrite it mid-pick.
+  let draftColor = $state(null)
+
+  async function pickColor(event) {
+    const hex = event.currentTarget.value
+    draftColor = hex
+    await runUpdate(() => onSetColor(hex, liveBrightnessPct))
+    draftColor = null
+  }
 
   // [palette key, randomize button label, cycle selector label] — keys match
   // HUE_RANGES in App.svelte.
@@ -108,12 +120,13 @@
   <input
     type="color"
     class="color-input"
-    value={sharedColor}
+    value={draftColor ?? sharedColor}
     aria-label="Color bulbs color"
     disabled={pending}
-    onchange={(event) => {
-      const hex = event.currentTarget.value
-      runUpdate(() => onSetColor(hex, liveBrightnessPct))
+    oninput={(event) => (draftColor = event.currentTarget.value)}
+    onchange={pickColor}
+    onblur={() => {
+      if (!pending) draftColor = null
     }}
   />
   <BrightnessSlider
