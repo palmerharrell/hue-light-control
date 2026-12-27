@@ -9,6 +9,7 @@
   import AddFavoriteForm from './AddFavoriteForm.svelte'
   import ImportThemeForm from './ImportThemeForm.svelte'
   import { deleteJson, fetchJson, postJson, putJson } from './api.js'
+  import { randomSimilarColor } from './color.js'
   import { applyTheme, builtInThemes, DEFAULT_THEME_ID } from './themes.js'
 
   let lights = $state([])
@@ -515,8 +516,19 @@
     return `#${f(0)}${f(8)}${f(4)}`
   }
 
+  // The last color chosen in the Color Bulbs picker, which the 'picked'
+  // palette varies around; null until there is one. Never taken from the
+  // bulbs: the bridge reports colors back noticeably changed (purple comes
+  // back magenta), and white bulbs report as saturated orange.
+  let pickedColor = $state(null)
+
+  // `palette` is a HUE_RANGES key or 'picked'.
+  function randomPaletteColor(palette) {
+    return palette === 'picked' ? randomSimilarColor(pickedColor) : randomVividColor(palette)
+  }
+
   async function randomizeColorBulbs(palette = 'all') {
-    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomVividColor(palette))))
+    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomPaletteColor(palette))))
   }
 
   async function setColorBulbsBrightness(pct) {
@@ -524,16 +536,27 @@
   }
 
   // One color and brightness on every color bulb. Stops the color cycle,
-  // which would otherwise replace the chosen color on its next step.
+  // which would otherwise replace the chosen color on its next step — unless
+  // it's cycling around the picked color, in which case it carries on around
+  // the new one.
   async function setColorBulbsColor(hex, pct) {
-    stopColorCycle()
+    pickedColor = hex
+    const keepCycling = colorCycle.playing && colorCycle.palette === 'picked'
+    if (keepCycling) {
+      // Hold the cycle rather than stopping it, so the controls don't flicker.
+      clearTimeout(colorCycleTimer)
+      colorCycleRun += 1
+    } else {
+      stopColorCycle()
+    }
     const run = colorCycleRun
-    // Stopping only cancels the timer. Let requests already sent finish first,
-    // or one could reach the bridge after ours and leave a random color.
+    // That only cancels the timer. Let requests already sent finish first, or
+    // one could reach the bridge after ours and leave a random color.
     await colorCycleInFlight
-    // The cycle was started again while waiting — the newer action wins.
+    // The cycle was changed or started again while waiting — the newer action wins.
     if (run !== colorCycleRun) return
     await Promise.all(colorLights.map((light) => setLightColorAndBrightness(light.id, hex, pct)))
+    if (keepCycling) colorCycleStep(run)
   }
 
   // Color cycle (issue #85) — the Hue dynamic-scene "play" idea applied to
@@ -549,7 +572,8 @@
     return Math.round(COLOR_CYCLE_SLOWEST_MS * (COLOR_CYCLE_FASTEST_MS / COLOR_CYCLE_SLOWEST_MS) ** speed)
   }
 
-  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool.
+  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool,
+  // or 'picked' to stay around pickedColor.
   let colorCycle = $state({ playing: false, speed: 0.5, palette: 'all' })
   let colorCycleTimer = null
   // Bumped on every start/stop so a step still awaiting the bridge after a
@@ -572,7 +596,7 @@
     const targets = wakeAll ? colorLights : colorLights.filter((light) => light.on)
     const palette = colorCycle.palette
     const requests = Promise.all(
-      targets.map((light) => setLightColor(light.id, randomVividColor(palette), stepMs))
+      targets.map((light) => setLightColor(light.id, randomPaletteColor(palette), stepMs))
     )
     colorCycleInFlight = Promise.all([colorCycleInFlight, requests]).then(() => {})
     const results = await requests
@@ -949,6 +973,7 @@
           playing={colorCycle.playing}
           speed={colorCycle.speed}
           palette={colorCycle.palette}
+          {pickedColor}
           onRandomize={randomizeColorBulbs}
           onSetColor={setColorBulbsColor}
           onSetBrightness={setColorBulbsBrightness}
