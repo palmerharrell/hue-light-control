@@ -138,14 +138,15 @@ def _xy_to_rgb_hex(x: float, y: float) -> str:
     g = -X * 0.707196 + 1.655397 + Z * 0.036152
     b = X * 0.051713 - 0.121364 + Z * 1.011530
 
-    def gamma(c: float) -> float:
-        c = max(0.0, c)
-        c = 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1 / 2.4)) - 0.055
-        return max(0.0, min(1.0, c))
-
-    r, g, b = gamma(r), gamma(g), gamma(b)
+    # Scale to full brightness while still linear. Applying gamma first would
+    # clamp every channel above 1, losing their ratio and shifting the hue.
+    r, g, b = max(0.0, r), max(0.0, g), max(0.0, b)
     maxc = max(r, g, b, 1e-6)
-    return _to_hex(r / maxc, g / maxc, b / maxc)
+
+    def gamma(c: float) -> float:
+        return 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1 / 2.4)) - 0.055
+
+    return _to_hex(gamma(r / maxc), gamma(g / maxc), gamma(b / maxc))
 
 
 def _hs_to_rgb_hex(hue: int, sat: int) -> str:
