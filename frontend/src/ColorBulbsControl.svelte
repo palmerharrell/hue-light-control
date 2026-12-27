@@ -1,16 +1,20 @@
 <script>
   import BrightnessSlider from './BrightnessSlider.svelte'
+  import { nudgeColor } from './color.js'
 
   // `colorLights` is already filtered to supports_color bulbs by the caller.
   // `playing`/`speed` (0-1, like a scene's)/`palette` describe the color cycle
   // owned by App.svelte: while playing, the bulbs keep fading into new random
-  // colors drawn from that palette.
+  // colors drawn from that palette. `pickedColor` is the last color chosen
+  // here, which the 'picked' palette varies around, or null if none yet.
   let {
     colorLights,
     playing,
     speed,
     palette,
+    pickedColor,
     onRandomize,
+    onSetColor,
     onSetBrightness,
     onTogglePlay,
     onSpeedChange,
@@ -19,20 +23,41 @@
 
   // Average across just the bulbs that are on, like ZoneBrightnessSlider —
   // an off bulb's stored brightness isn't what the user is looking at.
-  // Falls back to 100 when every color bulb is off.
+  // Falls back to 100 when every color bulb is off, and floors at 1 because
+  // the dimmest bulbs report 0%, which isn't a settable brightness.
   let onLights = $derived(colorLights.filter((light) => light.on))
   let liveBrightnessPct = $derived(
     onLights.length > 0
-      ? Math.round(onLights.reduce((sum, light) => sum + light.brightness_pct, 0) / onLights.length)
+      ? Math.max(1, Math.round(onLights.reduce((sum, light) => sum + light.brightness_pct, 0) / onLights.length))
       : 100
   )
 
+  // The last picked color; before there is one, the bulbs' own color if
+  // they're all on and match, otherwise white.
+  let shownColor = $derived.by(() => {
+    if (pickedColor) return pickedColor
+    const first = colorLights[0]?.color
+    return first && colorLights.every((light) => light.on && light.color === first) ? first : '#ffffff'
+  })
+
+  // The color being chosen while the picker is open, so a cycle step or light
+  // refresh changing shownColor can't overwrite it mid-pick.
+  let draftColor = $state(null)
+
+  async function pickColor(event) {
+    const hex = event.currentTarget.value
+    draftColor = hex
+    await runUpdate(() => onSetColor(hex, liveBrightnessPct))
+    draftColor = null
+  }
+
   // [palette key, randomize button label, cycle selector label] — keys match
-  // HUE_RANGES in App.svelte.
+  // HUE_RANGES in App.svelte, plus 'picked' (needs a pickedColor).
   const PALETTES = [
     ['all', 'Randomize colors', 'All colors'],
     ['warm', 'Randomize warm', 'Warm'],
     ['cool', 'Randomize cool', 'Cool'],
+    ['picked', 'Randomize similar', 'Picked color'],
   ]
 
   let pending = $state(false)
@@ -59,7 +84,13 @@
          play toggle stays beside them instead of dropping onto its own line. -->
     <div class="randomize-buttons">
       {#each PALETTES as [key, label] (key)}
-        <button type="button" class="randomize-button" disabled={pending} onclick={() => runUpdate(() => onRandomize(key))}>
+        <button
+          type="button"
+          class="randomize-button"
+          disabled={pending || (key === 'picked' && !pickedColor)}
+          title={key === 'picked' ? (pickedColor ? 'Random colors close to the picked color' : 'Pick a color below first') : undefined}
+          onclick={() => runUpdate(() => onRandomize(key))}
+        >
           {label}
         </button>
       {/each}
@@ -80,7 +111,7 @@
     Cycle palette
     <select value={palette} onchange={(event) => onPaletteChange(event.currentTarget.value)}>
       {#each PALETTES as [key, , cycleLabel] (key)}
-        <option value={key}>{cycleLabel}</option>
+        <option value={key} disabled={key === 'picked' && !pickedColor}>{cycleLabel}</option>
       {/each}
     </select>
   </label>
@@ -93,6 +124,19 @@
       onChange={(pct) => onSpeedChange(pct / 100)}
     />
   {/if}
+  <!-- Also applies the brightness shown below, so the bulbs end up matching. -->
+  <input
+    type="color"
+    class="color-input"
+    value={draftColor ?? nudgeColor(shownColor)}
+    aria-label="Color bulbs color"
+    disabled={pending}
+    oninput={(event) => (draftColor = event.currentTarget.value)}
+    onchange={pickColor}
+    onblur={() => {
+      if (!pending) draftColor = null
+    }}
+  />
   <BrightnessSlider
     value={liveBrightnessPct}
     label="Color bulbs brightness"
@@ -124,6 +168,21 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+  }
+
+  .color-input {
+    width: 100%;
+    height: 1.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.4rem;
+    padding: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  .color-input:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .cycle-palette {

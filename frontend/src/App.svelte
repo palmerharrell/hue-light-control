@@ -9,6 +9,7 @@
   import AddFavoriteForm from './AddFavoriteForm.svelte'
   import ImportThemeForm from './ImportThemeForm.svelte'
   import { deleteJson, fetchJson, postJson, putJson } from './api.js'
+  import { randomSimilarColor } from './color.js'
   import { applyTheme, builtInThemes, DEFAULT_THEME_ID } from './themes.js'
 
   let lights = $state([])
@@ -434,6 +435,29 @@
     }
   }
 
+  // Color and brightness in one request, so the bridge gets a single command
+  // per bulb and both change together. Claims both latest-request guards and,
+  // on failure, only reverts the fields no newer request has taken over.
+  async function setLightColorAndBrightness(lightId, hex, pct) {
+    const light = lights.find((l) => l.id === lightId)
+    if (!light) return
+    const { on, color, brightness_pct } = light
+    const token = Symbol()
+    latestColorRequest.set(lightId, token)
+    latestBrightnessRequest.set(lightId, token)
+    Object.assign(light, { on: true, color: hex, brightness_pct: pct, toggleError: null })
+    try {
+      await putJson(`/api/lights/${lightId}/state`, { color: hex, brightness_pct: pct, on: true })
+    } catch (err) {
+      const colorIsLatest = latestColorRequest.get(lightId) === token
+      const brightnessIsLatest = latestBrightnessRequest.get(lightId) === token
+      if (colorIsLatest) light.color = color
+      if (brightnessIsLatest) light.brightness_pct = brightness_pct
+      if (colorIsLatest && brightnessIsLatest) light.on = on
+      if (colorIsLatest || brightnessIsLatest) light.toggleError = err.message
+    }
+  }
+
   async function setLightColorTemp(lightId, pct) {
     const light = lights.find((l) => l.id === lightId)
     if (!light) return
@@ -492,12 +516,47 @@
     return `#${f(0)}${f(8)}${f(4)}`
   }
 
+  // The last color chosen in the Color Bulbs picker, which the 'picked'
+  // palette varies around; null until there is one. Never taken from the
+  // bulbs: the bridge reports colors back noticeably changed (purple comes
+  // back magenta), and white bulbs report as saturated orange.
+  let pickedColor = $state(null)
+
+  // `palette` is a HUE_RANGES key or 'picked'.
+  function randomPaletteColor(palette) {
+    return palette === 'picked' ? randomSimilarColor(pickedColor) : randomVividColor(palette)
+  }
+
   async function randomizeColorBulbs(palette = 'all') {
-    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomVividColor(palette))))
+    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomPaletteColor(palette))))
   }
 
   async function setColorBulbsBrightness(pct) {
     await Promise.all(colorLights.map((light) => setLightBrightness(light.id, pct)))
+  }
+
+  // One color and brightness on every color bulb. Stops the color cycle,
+  // which would otherwise replace the chosen color on its next step — unless
+  // it's cycling around the picked color, in which case it carries on around
+  // the new one.
+  async function setColorBulbsColor(hex, pct) {
+    pickedColor = hex
+    const keepCycling = colorCycle.playing && colorCycle.palette === 'picked'
+    if (keepCycling) {
+      // Hold the cycle rather than stopping it, so the controls don't flicker.
+      clearTimeout(colorCycleTimer)
+      colorCycleRun += 1
+    } else {
+      stopColorCycle()
+    }
+    const run = colorCycleRun
+    // That only cancels the timer. Let requests already sent finish first, or
+    // one could reach the bridge after ours and leave a random color.
+    await colorCycleInFlight
+    // The cycle was changed or started again while waiting — the newer action wins.
+    if (run !== colorCycleRun) return
+    await Promise.all(colorLights.map((light) => setLightColorAndBrightness(light.id, hex, pct)))
+    if (keepCycling) colorCycleStep(run)
   }
 
   // Color cycle (issue #85) — the Hue dynamic-scene "play" idea applied to
@@ -513,12 +572,16 @@
     return Math.round(COLOR_CYCLE_SLOWEST_MS * (COLOR_CYCLE_FASTEST_MS / COLOR_CYCLE_SLOWEST_MS) ** speed)
   }
 
-  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool.
+  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool,
+  // or 'picked' to stay around pickedColor.
   let colorCycle = $state({ playing: false, speed: 0.5, palette: 'all' })
   let colorCycleTimer = null
   // Bumped on every start/stop so a step still awaiting the bridge after a
   // pause (or a pause + play) can tell it's stale and bail out.
   let colorCycleRun = 0
+  // Settles once every cycle request sent so far has (steps can overlap on a
+  // slow bridge). Never rejects, since setLightColor doesn't.
+  let colorCycleInFlight = Promise.resolve()
 
   // wakeAll is only set for the first step after pressing play, which turns
   // every color bulb on like Randomize does. Later steps skip bulbs that are
@@ -532,9 +595,11 @@
     colorCycleTimer = setTimeout(() => colorCycleStep(run), stepMs)
     const targets = wakeAll ? colorLights : colorLights.filter((light) => light.on)
     const palette = colorCycle.palette
-    const results = await Promise.all(
-      targets.map((light) => setLightColor(light.id, randomVividColor(palette), stepMs))
+    const requests = Promise.all(
+      targets.map((light) => setLightColor(light.id, randomPaletteColor(palette), stepMs))
     )
+    colorCycleInFlight = Promise.all([colorCycleInFlight, requests]).then(() => {})
+    const results = await requests
     // Individual failures already show on their light and the loop carries on;
     // only give up when nothing worked (bridge down, every color bulb off or gone).
     if (run === colorCycleRun && !results.some(Boolean)) stopColorCycle()
@@ -908,7 +973,9 @@
           playing={colorCycle.playing}
           speed={colorCycle.speed}
           palette={colorCycle.palette}
+          {pickedColor}
           onRandomize={randomizeColorBulbs}
+          onSetColor={setColorBulbsColor}
           onSetBrightness={setColorBulbsBrightness}
           onTogglePlay={toggleColorCycle}
           onSpeedChange={setColorCycleSpeed}
