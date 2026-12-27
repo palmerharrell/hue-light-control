@@ -9,6 +9,7 @@
   import AddFavoriteForm from './AddFavoriteForm.svelte'
   import ImportThemeForm from './ImportThemeForm.svelte'
   import { deleteJson, fetchJson, postJson, putJson } from './api.js'
+  import { randomSimilarColor } from './color.js'
   import { applyTheme, builtInThemes, DEFAULT_THEME_ID } from './themes.js'
 
   let lights = $state([])
@@ -515,8 +516,33 @@
     return `#${f(0)}${f(8)}${f(4)}`
   }
 
+  // The color the 'picked' palette varies around: the last one chosen in the
+  // Color Bulbs picker, or the bulbs' own color if they've since been set to
+  // match some other way (see baseColor).
+  let pickedColor = $state(null)
+
+  // What the bulbs are showing, if they're all on and match; otherwise null.
+  let sharedColor = $derived(
+    colorLights.length > 0 && colorLights.every((light) => light.on && light.color === colorLights[0].color)
+      ? colorLights[0].color
+      : null
+  )
+
+  // What the picker shows and a 'picked' action starts from; null until there
+  // is one. A 'picked' cycle ignores sharedColor, since with a single bulb
+  // that's just the current step and the palette would wander off.
+  let baseColor = $derived(
+    colorCycle.playing && colorCycle.palette === 'picked' ? pickedColor : (sharedColor ?? pickedColor)
+  )
+
+  // `palette` is a HUE_RANGES key or 'picked'.
+  function randomPaletteColor(palette) {
+    return palette === 'picked' ? randomSimilarColor(pickedColor) : randomVividColor(palette)
+  }
+
   async function randomizeColorBulbs(palette = 'all') {
-    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomVividColor(palette))))
+    if (palette === 'picked') pickedColor = baseColor
+    await Promise.all(colorLights.map((light) => setLightColor(light.id, randomPaletteColor(palette))))
   }
 
   async function setColorBulbsBrightness(pct) {
@@ -524,8 +550,15 @@
   }
 
   // One color and brightness on every color bulb. Stops the color cycle,
-  // which would otherwise replace the chosen color on its next step.
+  // which would otherwise replace the chosen color on its next step — unless
+  // it's cycling around the picked color, in which case it carries on around
+  // the new one.
   async function setColorBulbsColor(hex, pct) {
+    pickedColor = hex
+    if (colorCycle.playing && colorCycle.palette === 'picked') {
+      restartColorCycleStep()
+      return
+    }
     stopColorCycle()
     const run = colorCycleRun
     // Stopping only cancels the timer. Let requests already sent finish first,
@@ -549,7 +582,8 @@
     return Math.round(COLOR_CYCLE_SLOWEST_MS * (COLOR_CYCLE_FASTEST_MS / COLOR_CYCLE_SLOWEST_MS) ** speed)
   }
 
-  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool.
+  // `palette` is a HUE_RANGES key (issue #91), so the cycle can stay warm/cool,
+  // or 'picked' to stay around pickedColor.
   let colorCycle = $state({ playing: false, speed: 0.5, palette: 'all' })
   let colorCycleTimer = null
   // Bumped on every start/stop so a step still awaiting the bridge after a
@@ -572,7 +606,7 @@
     const targets = wakeAll ? colorLights : colorLights.filter((light) => light.on)
     const palette = colorCycle.palette
     const requests = Promise.all(
-      targets.map((light) => setLightColor(light.id, randomVividColor(palette), stepMs))
+      targets.map((light) => setLightColor(light.id, randomPaletteColor(palette), stepMs))
     )
     colorCycleInFlight = Promise.all([colorCycleInFlight, requests]).then(() => {})
     const results = await requests
@@ -583,6 +617,7 @@
 
   function startColorCycle() {
     if (colorCycle.playing) return
+    if (colorCycle.palette === 'picked') pickedColor = baseColor
     colorCycle.playing = true
     colorCycleRun += 1
     colorCycleStep(colorCycleRun, true)
@@ -618,6 +653,7 @@
   }
 
   function setColorCyclePalette(palette) {
+    if (palette === 'picked') pickedColor = baseColor
     colorCycle.palette = palette
     restartColorCycleStep()
   }
@@ -949,6 +985,7 @@
           playing={colorCycle.playing}
           speed={colorCycle.speed}
           palette={colorCycle.palette}
+          {baseColor}
           onRandomize={randomizeColorBulbs}
           onSetColor={setColorBulbsColor}
           onSetBrightness={setColorBulbsBrightness}

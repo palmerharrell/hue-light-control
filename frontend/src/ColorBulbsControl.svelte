@@ -1,15 +1,18 @@
 <script>
   import BrightnessSlider from './BrightnessSlider.svelte'
+  import { nudgeColor } from './color.js'
 
   // `colorLights` is already filtered to supports_color bulbs by the caller.
   // `playing`/`speed` (0-1, like a scene's)/`palette` describe the color cycle
   // owned by App.svelte: while playing, the bulbs keep fading into new random
-  // colors drawn from that palette.
+  // colors drawn from that palette. `baseColor` is the color the 'picked'
+  // palette varies around, or null if there isn't one yet.
   let {
     colorLights,
     playing,
     speed,
     palette,
+    baseColor,
     onRandomize,
     onSetColor,
     onSetBrightness,
@@ -29,18 +32,8 @@
       : 100
   )
 
-  // The bulbs' color when they're all on and match, otherwise near-white.
-  // Picking the value already shown fires no change event, so this can't be
-  // the last picked color (it couldn't be put back after a randomize) or
-  // exactly #ffffff (white couldn't be picked).
-  let sharedColor = $derived(
-    colorLights.every((light) => light.on && light.color && light.color === colorLights[0].color)
-      ? colorLights[0].color
-      : '#fffffe'
-  )
-
   // The color being chosen while the picker is open, so a cycle step or light
-  // refresh changing sharedColor can't overwrite it mid-pick.
+  // refresh changing baseColor can't overwrite it mid-pick.
   let draftColor = $state(null)
 
   async function pickColor(event) {
@@ -51,11 +44,12 @@
   }
 
   // [palette key, randomize button label, cycle selector label] — keys match
-  // HUE_RANGES in App.svelte.
+  // HUE_RANGES in App.svelte, plus 'picked' (needs a baseColor).
   const PALETTES = [
     ['all', 'Randomize colors', 'All colors'],
     ['warm', 'Randomize warm', 'Warm'],
     ['cool', 'Randomize cool', 'Cool'],
+    ['picked', 'Randomize similar', 'Picked color'],
   ]
 
   let pending = $state(false)
@@ -82,7 +76,13 @@
          play toggle stays beside them instead of dropping onto its own line. -->
     <div class="randomize-buttons">
       {#each PALETTES as [key, label] (key)}
-        <button type="button" class="randomize-button" disabled={pending} onclick={() => runUpdate(() => onRandomize(key))}>
+        <button
+          type="button"
+          class="randomize-button"
+          disabled={pending || (key === 'picked' && !baseColor)}
+          title={key === 'picked' ? 'Random colors close to the picked color' : undefined}
+          onclick={() => runUpdate(() => onRandomize(key))}
+        >
           {label}
         </button>
       {/each}
@@ -103,7 +103,7 @@
     Cycle palette
     <select value={palette} onchange={(event) => onPaletteChange(event.currentTarget.value)}>
       {#each PALETTES as [key, , cycleLabel] (key)}
-        <option value={key}>{cycleLabel}</option>
+        <option value={key} disabled={key === 'picked' && !baseColor}>{cycleLabel}</option>
       {/each}
     </select>
   </label>
@@ -120,7 +120,7 @@
   <input
     type="color"
     class="color-input"
-    value={draftColor ?? sharedColor}
+    value={draftColor ?? nudgeColor(baseColor ?? '#ffffff')}
     aria-label="Color bulbs color"
     disabled={pending}
     oninput={(event) => (draftColor = event.currentTarget.value)}
