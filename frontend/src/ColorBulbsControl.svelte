@@ -11,6 +11,7 @@
     speed,
     palette,
     onRandomize,
+    onSetColor,
     onSetBrightness,
     onTogglePlay,
     onSpeedChange,
@@ -19,12 +20,22 @@
 
   // Average across just the bulbs that are on, like ZoneBrightnessSlider —
   // an off bulb's stored brightness isn't what the user is looking at.
-  // Falls back to 100 when every color bulb is off.
+  // Falls back to 100 when every color bulb is off, and floors at 1 because
+  // the dimmest bulbs report 0%, which isn't a settable brightness.
   let onLights = $derived(colorLights.filter((light) => light.on))
   let liveBrightnessPct = $derived(
     onLights.length > 0
-      ? Math.round(onLights.reduce((sum, light) => sum + light.brightness_pct, 0) / onLights.length)
+      ? Math.max(1, Math.round(onLights.reduce((sum, light) => sum + light.brightness_pct, 0) / onLights.length))
       : 100
+  )
+
+  // The bulbs' color when they're all on and match, otherwise white. Not the
+  // last picked color: re-picking the value already shown fires no change
+  // event, so that color couldn't be put back after a randomize.
+  let sharedColor = $derived(
+    colorLights.every((light) => light.on && light.color && light.color === colorLights[0].color)
+      ? colorLights[0].color
+      : '#ffffff'
   )
 
   // [palette key, randomize button label, cycle selector label] — keys match
@@ -93,6 +104,18 @@
       onChange={(pct) => onSpeedChange(pct / 100)}
     />
   {/if}
+  <!-- Also applies the brightness shown below, so the bulbs end up matching. -->
+  <input
+    type="color"
+    class="color-input"
+    value={sharedColor}
+    aria-label="Color bulbs color"
+    disabled={pending}
+    onchange={(event) => {
+      const hex = event.currentTarget.value
+      runUpdate(() => onSetColor(hex, liveBrightnessPct))
+    }}
+  />
   <BrightnessSlider
     value={liveBrightnessPct}
     label="Color bulbs brightness"
@@ -124,6 +147,21 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+  }
+
+  .color-input {
+    width: 100%;
+    height: 1.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.4rem;
+    padding: 0;
+    background: none;
+    cursor: pointer;
+  }
+
+  .color-input:disabled {
+    opacity: 0.55;
+    cursor: default;
   }
 
   .cycle-palette {

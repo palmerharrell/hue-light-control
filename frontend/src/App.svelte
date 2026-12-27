@@ -434,6 +434,29 @@
     }
   }
 
+  // Color and brightness in one request, so the bridge gets a single command
+  // per bulb and both change together. Claims both latest-request guards and,
+  // on failure, only reverts the fields no newer request has taken over.
+  async function setLightColorAndBrightness(lightId, hex, pct) {
+    const light = lights.find((l) => l.id === lightId)
+    if (!light) return
+    const { on, color, brightness_pct } = light
+    const token = Symbol()
+    latestColorRequest.set(lightId, token)
+    latestBrightnessRequest.set(lightId, token)
+    Object.assign(light, { on: true, color: hex, brightness_pct: pct, toggleError: null })
+    try {
+      await putJson(`/api/lights/${lightId}/state`, { color: hex, brightness_pct: pct, on: true })
+    } catch (err) {
+      const colorIsLatest = latestColorRequest.get(lightId) === token
+      const brightnessIsLatest = latestBrightnessRequest.get(lightId) === token
+      if (colorIsLatest) light.color = color
+      if (brightnessIsLatest) light.brightness_pct = brightness_pct
+      if (colorIsLatest && brightnessIsLatest) light.on = on
+      if (colorIsLatest || brightnessIsLatest) light.toggleError = err.message
+    }
+  }
+
   async function setLightColorTemp(lightId, pct) {
     const light = lights.find((l) => l.id === lightId)
     if (!light) return
@@ -498,6 +521,13 @@
 
   async function setColorBulbsBrightness(pct) {
     await Promise.all(colorLights.map((light) => setLightBrightness(light.id, pct)))
+  }
+
+  // One color and brightness on every color bulb. Stops the color cycle,
+  // which would otherwise replace the chosen color on its next step.
+  async function setColorBulbsColor(hex, pct) {
+    stopColorCycle()
+    await Promise.all(colorLights.map((light) => setLightColorAndBrightness(light.id, hex, pct)))
   }
 
   // Color cycle (issue #85) — the Hue dynamic-scene "play" idea applied to
@@ -909,6 +939,7 @@
           speed={colorCycle.speed}
           palette={colorCycle.palette}
           onRandomize={randomizeColorBulbs}
+          onSetColor={setColorBulbsColor}
           onSetBrightness={setColorBulbsBrightness}
           onTogglePlay={toggleColorCycle}
           onSpeedChange={setColorCycleSpeed}
