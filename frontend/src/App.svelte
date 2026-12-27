@@ -516,24 +516,11 @@
     return `#${f(0)}${f(8)}${f(4)}`
   }
 
-  // The color the 'picked' palette varies around: the last one chosen in the
-  // Color Bulbs picker, or the bulbs' own color if they've since been set to
-  // match some other way (see baseColor).
+  // The last color chosen in the Color Bulbs picker, which the 'picked'
+  // palette varies around; null until there is one. Never taken from the
+  // bulbs: the bridge reports colors back noticeably changed (purple comes
+  // back magenta), and white bulbs report as saturated orange.
   let pickedColor = $state(null)
-
-  // What the bulbs are showing, if they're all on and match; otherwise null.
-  let sharedColor = $derived(
-    colorLights.length > 0 && colorLights.every((light) => light.on && light.color === colorLights[0].color)
-      ? colorLights[0].color
-      : null
-  )
-
-  // What the picker shows and a 'picked' action starts from; null until there
-  // is one. A 'picked' cycle ignores sharedColor, since with a single bulb
-  // that's just the current step and the palette would wander off.
-  let baseColor = $derived(
-    colorCycle.playing && colorCycle.palette === 'picked' ? pickedColor : (sharedColor ?? pickedColor)
-  )
 
   // `palette` is a HUE_RANGES key or 'picked'.
   function randomPaletteColor(palette) {
@@ -541,7 +528,6 @@
   }
 
   async function randomizeColorBulbs(palette = 'all') {
-    if (palette === 'picked') pickedColor = baseColor
     await Promise.all(colorLights.map((light) => setLightColor(light.id, randomPaletteColor(palette))))
   }
 
@@ -555,18 +541,22 @@
   // the new one.
   async function setColorBulbsColor(hex, pct) {
     pickedColor = hex
-    if (colorCycle.playing && colorCycle.palette === 'picked') {
-      restartColorCycleStep()
-      return
+    const keepCycling = colorCycle.playing && colorCycle.palette === 'picked'
+    if (keepCycling) {
+      // Hold the cycle rather than stopping it, so the controls don't flicker.
+      clearTimeout(colorCycleTimer)
+      colorCycleRun += 1
+    } else {
+      stopColorCycle()
     }
-    stopColorCycle()
     const run = colorCycleRun
-    // Stopping only cancels the timer. Let requests already sent finish first,
-    // or one could reach the bridge after ours and leave a random color.
+    // That only cancels the timer. Let requests already sent finish first, or
+    // one could reach the bridge after ours and leave a random color.
     await colorCycleInFlight
-    // The cycle was started again while waiting — the newer action wins.
+    // The cycle was changed or started again while waiting — the newer action wins.
     if (run !== colorCycleRun) return
     await Promise.all(colorLights.map((light) => setLightColorAndBrightness(light.id, hex, pct)))
+    if (keepCycling) colorCycleStep(run)
   }
 
   // Color cycle (issue #85) — the Hue dynamic-scene "play" idea applied to
@@ -617,7 +607,6 @@
 
   function startColorCycle() {
     if (colorCycle.playing) return
-    if (colorCycle.palette === 'picked') pickedColor = baseColor
     colorCycle.playing = true
     colorCycleRun += 1
     colorCycleStep(colorCycleRun, true)
@@ -653,7 +642,6 @@
   }
 
   function setColorCyclePalette(palette) {
-    if (palette === 'picked') pickedColor = baseColor
     colorCycle.palette = palette
     restartColorCycleStep()
   }
@@ -985,7 +973,7 @@
           playing={colorCycle.playing}
           speed={colorCycle.speed}
           palette={colorCycle.palette}
-          {baseColor}
+          {pickedColor}
           onRandomize={randomizeColorBulbs}
           onSetColor={setColorBulbsColor}
           onSetBrightness={setColorBulbsBrightness}

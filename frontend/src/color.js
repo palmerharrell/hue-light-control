@@ -18,23 +18,23 @@ function hexToRgb(hex) {
   return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
 }
 
-// Hue in degrees, saturation 0-1, value 0-255. HSV rather than HSL because
+// Hue in degrees and saturation 0-1, as in HSV rather than HSL because
 // HSL calls near-white tints fully saturated.
-function rgbToHsv([r, g, b]) {
+function rgbToHueSat([r, g, b]) {
   const max = Math.max(r, g, b)
   const range = max - Math.min(r, g, b)
-  if (range === 0) return [0, 0, max]
+  if (range === 0) return [0, 0]
   let sector
   if (max === r) sector = (g - b) / range
   else if (max === g) sector = (b - r) / range + 2
   else sector = (r - g) / range + 4
-  return [(sector * 60 + 360) % 360, range / max, max]
+  return [(sector * 60 + 360) % 360, range / max]
 }
 
-function hsvToRgb([h, s, v]) {
+function hueSatToRgb([h, s]) {
   return [5, 3, 1].map((n) => {
     const k = (n + h / 60) % 6
-    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1))
+    return 255 - 255 * s * Math.max(0, Math.min(k, 4 - k, 1))
   })
 }
 
@@ -44,9 +44,11 @@ function randomOffset(spread) {
 
 // A random color close to `hex`: a neighboring hue at about the same
 // saturation, so pastels stay pastel. Whites and grays have no hue to vary,
-// so they give a random warm-to-cool white instead.
+// so they give a random warm-to-cool white instead. Always at full value:
+// bulbs only take hue and saturation from a color (brightness is separate),
+// and a dark color has too few distinct shades to vary.
 export function randomSimilarColor(hex) {
-  const [h, s, v] = rgbToHsv(hexToRgb(hex))
+  const [h, s] = rgbToHueSat(hexToRgb(hex))
   if (s < WHITE_MAX_SATURATION) {
     const amount = Math.random()
     const tint = Math.random() < 0.5 ? WARM_WHITE : COOL_WHITE
@@ -54,7 +56,7 @@ export function randomSimilarColor(hex) {
   }
   const hue = (h + randomOffset(SIMILAR_HUE_SPREAD) + 360) % 360
   const saturation = Math.min(1, Math.max(WHITE_MAX_SATURATION, s + randomOffset(SIMILAR_SATURATION_SPREAD)))
-  return toHex(hsvToRgb([hue, saturation, v]))
+  return toHex(hueSatToRgb([hue, saturation]))
 }
 
 // The same color to the eye, but a different value. A color input fires no
